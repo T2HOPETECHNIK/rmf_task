@@ -111,6 +111,20 @@ std::shared_ptr<Candidates> Candidates::make(
   const std::string& planner_id,
   TaskPlanner::TaskPlannerError& error)
 {
+  // A task that cannot be estimated even without battery drain cannot be
+  // reached at all (no route between its waypoints): report that instead of
+  // a battery error, which is what both cases looked like before.
+  Constraints no_drain = constraints;
+  no_drain.drain_battery(false);
+  const auto battery_or_unreachable =
+    [&](const State& s) -> TaskPlanner::TaskPlannerError
+    {
+      if (!task_model.estimate_finish(s, no_drain, travel_estimator)
+        .has_value())
+        return TaskPlanner::TaskPlannerError::unreachable;
+      return TaskPlanner::TaskPlannerError::limited_capacity;
+    };
+
   Map initial_map;
   for (std::size_t i = 0; i < initial_states.size(); ++i)
   {
@@ -161,7 +175,7 @@ std::shared_ptr<Candidates> Candidates::make(
         }
         else
         {
-          error = TaskPlanner::TaskPlannerError::limited_capacity;
+          error = battery_or_unreachable(state);
         }
 
       }
@@ -171,7 +185,7 @@ std::shared_ptr<Candidates> Candidates::make(
         // called on initial state with full battery or low battery such that
         // agent is unable to make it back to the charger
         if (state.battery_soc() >= constraints.recharge_soc() - 1e-3)
-          error = TaskPlanner::TaskPlannerError::limited_capacity;
+          error = battery_or_unreachable(state);
         else
           error = TaskPlanner::TaskPlannerError::low_battery;
       }

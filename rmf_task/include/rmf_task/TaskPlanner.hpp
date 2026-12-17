@@ -179,7 +179,12 @@ public:
     /// capacity to accommodate one or more requests. This may be remedied by
     /// increasing the battery capacity or by lowering the threshold_soc in the
     /// state configs of the agents or by modifying the original request.
-    limited_capacity
+    limited_capacity,
+
+    /// None of the agents can reach one or more places of a request at all
+    /// (no route on the navigation graph), whatever their battery charge.
+    /// Previously reported as limited_capacity.
+    unreachable
   };
 
   /// Container for assignments for each agent
