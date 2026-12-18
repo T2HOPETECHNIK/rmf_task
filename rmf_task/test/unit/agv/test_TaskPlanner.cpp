@@ -830,6 +830,85 @@ SCENARIO("Grid World")
     CHECK(*error == TaskPlanner::TaskPlannerError::low_battery);
   }
 
+  WHEN("A request cannot be reached by some or all agents")
+  {
+    const auto now = std::chrono::steady_clock::now();
+    const double default_orientation = 0.0;
+
+    // The grid plus one waypoint with no lanes: nothing can reach it and an
+    // agent standing on it can reach nothing.
+    auto split_graph = graph;
+    const std::size_t island =
+      split_graph.add_waypoint(map_name, {10 * edge_length, 0.0}).index();
+    const auto split_planner = std::make_shared<rmf_traffic::agv::Planner>(
+      rmf_traffic::agv::Planner::Configuration{split_graph, traits},
+      default_planner_options);
+    const TaskPlanner::Configuration split_config{
+      rmf_task::Parameters{
+        split_planner, battery_system, motion_sink, device_sink},
+      constraints,
+      cost_calculator};
+
+    const auto expect_error =
+      [&](const std::vector<rmf_task::State>& states,
+      const std::vector<rmf_task::ConstRequestPtr>& reqs,
+      const TaskPlanner::TaskPlannerError expected)
+      {
+        for (const auto& options : {default_options, greedy_options})
+        {
+          TaskPlanner task_planner(split_config, options);
+          const auto result = task_planner.plan(now, states, reqs, options);
+          REQUIRE_FALSE(std::get_if<TaskPlanner::Assignments>(&result));
+          const auto error =
+            std::get_if<TaskPlanner::TaskPlannerError>(&result);
+          REQUIRE(error);
+          CHECK(*error == expected);
+        }
+      };
+
+    const auto agent_at = [&](const std::size_t wp, const double soc)
+    {
+      return rmf_task::State().load_basic(
+        rmf_traffic::agv::Plan::Start{now, wp, default_orientation},
+        wp, soc);
+    };
+
+    // Reachable by every agent on the grid, but more than one full charge.
+    const std::vector<rmf_task::ConstRequestPtr> too_long =
+    {rmf_task::requests::Loop::make(0, 15, 1000, "too_long", now)};
+
+    THEN("No agent can reach it: unreachable")
+    {
+      // A short loop on the grid, which both agents (stranded on the island)
+      // could do on one charge if there were a route. (Loop needs a route
+      // between its own waypoints to be made at all.)
+      expect_error(
+        {agent_at(island, 1.0), agent_at(island, 1.0)},
+        {rmf_task::requests::Loop::make(0, 15, 1, "short", now)},
+        TaskPlanner::TaskPlannerError::unreachable);
+    }
+
+    THEN("An agent at the battery threshold that can reach it: battery")
+    {
+      expect_error(
+        {agent_at(13, constraints.threshold_soc())},
+        too_long,
+        TaskPlanner::TaskPlannerError::limited_capacity);
+    }
+
+    THEN("One agent can reach it but lacks battery: battery, in any order")
+    {
+      expect_error(
+        {agent_at(13, 1.0), agent_at(island, 1.0)},
+        too_long,
+        TaskPlanner::TaskPlannerError::limited_capacity);
+      expect_error(
+        {agent_at(island, 1.0), agent_at(13, 1.0)},
+        too_long,
+        TaskPlanner::TaskPlannerError::limited_capacity);
+    }
+  }
+
   WHEN("Planning for one robot, one high priority and two low priority tasks")
   {
 
