@@ -18,6 +18,8 @@
 #include "internal_task_planning.hpp"
 #include <rmf_task/requests/ChargeBattery.hpp>
 
+#include <optional>
+
 namespace rmf_task {
 
 // ============================================================================
@@ -111,6 +113,32 @@ std::shared_ptr<Candidates> Candidates::make(
   const std::string& planner_id,
   TaskPlanner::TaskPlannerError& error)
 {
+  // A task that an agent cannot estimate even with a full battery and no
+  // battery drain cannot be reached by it at all (no route between its
+  // waypoints). Turning drain off is not enough: estimates still reject a
+  // state at or below threshold_soc, so the probe also starts full.
+  Constraints no_drain = constraints;
+  no_drain.drain_battery(false);
+  const auto reachable = [&](const State& s) -> bool
+  {
+    State full = s;
+    full.battery_soc(1.0);
+    return task_model.estimate_finish(full, no_drain, travel_estimator)
+      .has_value();
+  };
+
+  // Report unreachable only if no agent can reach the task; if any agent
+  // could but lacks battery, report that battery error instead.
+  std::size_t unreachable_agents = 0;
+  std::optional<TaskPlanner::TaskPlannerError> battery_error;
+  const auto battery_or_unreachable = [&](const State& s)
+  {
+    if (reachable(s))
+      battery_error = TaskPlanner::TaskPlannerError::limited_capacity;
+    else
+      ++unreachable_agents;
+  };
+
   Map initial_map;
   for (std::size_t i = 0; i < initial_states.size(); ++i)
   {
@@ -161,7 +189,7 @@ std::shared_ptr<Candidates> Candidates::make(
         }
         else
         {
-          error = TaskPlanner::TaskPlannerError::limited_capacity;
+          battery_or_unreachable(state);
         }
 
       }
@@ -171,15 +199,19 @@ std::shared_ptr<Candidates> Candidates::make(
         // called on initial state with full battery or low battery such that
         // agent is unable to make it back to the charger
         if (state.battery_soc() >= constraints.recharge_soc() - 1e-3)
-          error = TaskPlanner::TaskPlannerError::limited_capacity;
+          battery_or_unreachable(state);
         else
-          error = TaskPlanner::TaskPlannerError::low_battery;
+          battery_error = TaskPlanner::TaskPlannerError::low_battery;
       }
     }
   }
 
   if (initial_map.empty())
   {
+    if (battery_error.has_value())
+      error = *battery_error;
+    else if (unreachable_agents > 0)
+      error = TaskPlanner::TaskPlannerError::unreachable;
     return nullptr;
   }
 
